@@ -26,6 +26,7 @@ from execution_testing.test_types import (
     Transaction,
     TransactionReceipt,
     TransactionTestMetadata,
+    verify_frame_transaction_receipt,
     verify_transaction_receipt,
 )
 from execution_testing.test_types.balance_expectations import (
@@ -279,6 +280,12 @@ class TransactionPost(BaseExecute):
                         cumulative_gas_used=cumulative_gas_used
                     ),
                 )
+                if tx.frames is not None:
+                    verify_frame_transaction_receipt(
+                        transaction_index=tx_index,
+                        expected_receipt=tx.expected_receipt_as_sent(),
+                        actual_receipt=receipt,
+                    )
 
     def verify_block_access_list(
         self, fork: Fork, eth_rpc: EthRPC, tx_groups: List[List[Transaction]]

@@ -8,6 +8,8 @@ from execution_testing.base_types import Address, Hash
 from execution_testing.test_types import (
     EOA,
     Alloc,
+    Frame,
+    FrameReceipt,
     LogMismatchError,
     Transaction,
     TransactionLog,
@@ -190,3 +192,76 @@ def test_no_expectations_requests_nothing() -> None:
     test, rpc = transaction_post([txs], {})
     test.verify_receipts(rpc, [txs])  # type: ignore[arg-type]
     assert rpc.requests == []
+
+
+def frame_transaction_receipt() -> tuple[Transaction, Dict[str, Any]]:
+    """Return a frame transaction and its matching RPC receipt."""
+    tx = Transaction(
+        sender=SENDER,
+        frames=[Frame.verify()],
+        expected_receipt=TransactionReceipt(
+            payer=SENDER,
+            frame_receipts=[
+                FrameReceipt(
+                    status=1,
+                    gas_used=7,
+                    state_gas_used=9,
+                    logs=[TransactionLog(address=EMITTER, data=b"\x01")],
+                )
+            ],
+        ),
+    ).with_signature_and_sender()
+    expected = tx.expected_receipt_as_sent()
+    assert expected is not None
+    return tx, receipt_data(
+        gas_used=30_000,
+        **expected.model_dump(mode="json", by_alias=True, exclude_none=True),
+    )
+
+
+def test_frame_receipt_includes_the_added_proof_frame() -> None:
+    """Accept the receipt of every frame, including the added proof."""
+    tx, receipt = frame_transaction_receipt()
+    assert len(receipt["frameReceipts"]) == 2
+    test, rpc = transaction_post([[tx]], {tx.hash: receipt})
+    test.verify_receipts(rpc, [[tx]])  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        "payer",
+        "missing_payer",
+        "frame_count",
+        "missing_frames",
+        "status",
+        "gasUsed",
+        "stateGasUsed",
+        "logs",
+    ],
+)
+def test_frame_receipt_mismatch(mismatch: str) -> None:
+    """Reject a receipt that violates a frame-specific expectation."""
+    tx, receipt = frame_transaction_receipt()
+    if mismatch == "payer":
+        receipt["payer"] = str(EMITTER)
+    elif mismatch == "missing_payer":
+        del receipt["payer"]
+    elif mismatch == "frame_count":
+        receipt["frameReceipts"].pop()
+    elif mismatch == "missing_frames":
+        del receipt["frameReceipts"]
+    elif mismatch in ("status", "gasUsed", "stateGasUsed"):
+        receipt["frameReceipts"][1][mismatch] = "0x0"
+    elif mismatch == "logs":
+        receipt["frameReceipts"][1]["logs"][0]["data"] = "0x02"
+    else:
+        raise ValueError(f"Unknown mismatch: {mismatch}")
+    test, rpc = transaction_post([[tx]], {tx.hash: receipt})
+    error = (
+        LogMismatchError
+        if mismatch == "logs"
+        else TransactionReceiptMismatchError
+    )
+    with pytest.raises(error):
+        test.verify_receipts(rpc, [[tx]])  # type: ignore[arg-type]
